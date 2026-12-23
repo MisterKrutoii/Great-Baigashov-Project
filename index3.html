@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Стритбол: Физика броска</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        body {
+            overflow: hidden;
+            background: #121629;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            cursor: grab;
+        }
+        canvas:active {
+            cursor: grabbing;
+        }
+        #ui {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            right: 20px;
+            display: flex;
+            justify-content: space-between;
+            pointer-events: none;
+        }
+        .card {
+            background: rgba(18, 22, 41, 0.78);
+            backdrop-filter: blur(8px);
+            border: 2px solid rgba(255, 255, 255, 0.15);
+            border-radius: 16px;
+            padding: 12px 22px;
+            color: #fff;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        }
+        .card .label {
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #94a1b2;
+        }
+        .card .value {
+            font-size: 1.8rem;
+            font-weight: 800;
+            color: #ff8906;
+            line-height: 1.1;
+        }
+        .hint {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(18, 22, 41, 0.7);
+            color: #fffffe;
+            padding: 8px 18px;
+            border-radius: 999px;
+            font-size: 0.9rem;
+            pointer-events: none;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            white-space: nowrap;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div class="card">
+        <div class="label">Счёт</div>
+        <div class="value" id="score">0</div>
+    </div>
+    <div class="card" style="text-align: right;">
+        <div class="label">Рекорд / Серия</div>
+        <div class="value"><span id="best">0</span> <span style="font-size:1.1rem; color:#2cb67d;" id="streak"></span></div>
+    </div>
+</div>
+
+<div class="hint">Потяни мяч назад и отпусти, чтобы бросить в кольцо</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const streakEl = document.getElementById('streak');
+
+    let W = canvas.width = window.innerWidth;
+    let H = canvas.height = window.innerHeight;
+
+    window.addEventListener('resize', () => {
+        W = canvas.width = window.innerWidth;
+        H = canvas.height = window.innerHeight;
+        resetPositions();
+    });
+
+    // Звуковой движок (Web Audio API)
+    let audioCtx = null;
+    function playTone(freq, type, duration, vol = 0.2) {
+        if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) audioCtx = new AC();
+        }
+        if (!audioCtx) return;
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.4, audioCtx.currentTime + duration);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    // Физические константы
+    const GRAVITY = 1350;
+    const BALL_RADIUS = 24;
+    const RIM_RADIUS = 6;
+    const RESTITUTION_FLOOR = 0.72;
+    const RESTITUTION_RIM = 0.65;
+
+    let score = 0;
+    let bestScore = parseInt(localStorage.getItem('bball_best') || '0', 10);
+    let streak = 0;
+    bestEl.textContent = bestScore;
+
+    // Состояние мяча
+    const ball = {
+        x: 200,
+        y: 400,
+        vx: 0,
+        vy: 0,
+        angle: 0,
+        vAngle: 0,
+        isDragging: false,
+        inAir: false,
+        scoredThisShot: false,
+        touchedRim: false,
+        resetTimer: 0
+    };
+
+    // Точка старта броска
+    const anchor = { x: 200, y: 400 };
+    const dragPos = { x: 200, y: 400 };
+
+    // Состояние кольца и щита
+    const hoop = {
+        baseX: 0,
+        baseY: 0,
+        x: 0,
+        y: 0,
+        rimWidth: 92,
+        boardWidth: 14,
+        boardHeight: 135,
+        netSway: 0,
+        netSwayVel: 0,
+        movePhase: 0
+    };
+
+    const particles = [];
+    const popups = [];
+
+    function resetPositions() {
+        const floorY = H - 70;
+        anchor.x = Math.min(220, W * 0.22);
+        anchor.y = floorY - 140;
+
+        hoop.baseX = Math.max(W - 220, W * 0.76);
+        hoop.baseY = Math.max(210, H * 0.36);
+        hoop.x = hoop.baseX;
+        hoop.y = hoop.baseY;
+
+        if (!ball.inAir && !ball.isDragging) {
+            ball.x = anchor.x;
+            ball.y = anchor.y;
+        }
+    }
+
+    function resetBall() {
+        ball.inAir = false;
+        ball.isDragging = false;
+        ball.vx = 0;
+        ball.vy = 0;
+        ball.vAngle = 0;
+        ball.scoredThisShot = false;
+        ball.touchedRim = false;
+        ball.resetTimer = 0;
+
+        // После 2 очков чуть меняем позицию броска для интереса
+        const floorY = H - 70;
+        if (score >= 2) {
+            anchor.x = Math.min(260, W * 0.16) + Math.random() * (W * 0.16);
+            anchor.y = floorY - (110 + Math.random() * 110);
+        }
+        ball.x = anchor.x;
+        ball.y = anchor.y;
+    }
+
+    resetPositions();
+
+    // Эффекты конфетти и всплывающего текста
+    function spawnConfetti(x, y, isSwish) {
+        const colors = isSwish
+            ? ['#2cb67d', '#ffd700', '#ff8906', '#ffffff']
+            : ['#ff8906', '#f25f4c', '#e53170', '#fffffe'];
+        for (let i = 0; i < (isSwish ? 35 : 20); i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 120 + Math.random() * 320;
+            particles.push({
+                x, y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd - 150,
+                size: 5 + Math.random() * 5,
+                color: colors[i % colors.length],
+                life: 1.0
+            });
+        }
+    }
+
+    function addPopup(text, x, y, color = '#ffd700') {
+        popups.push({ text, x, y, color, life: 1.0 });
+    }
+
+    // Обработка ввода (мышь и тач)
+    function getPointerPos(e) {
+        if (e.touches && e.touches.length > 0) {
+            return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }
+        return { x: e.clientX, y: e.clientY };
+    }
+
+    function onStart(e) {
+        if (ball.inAir) return;
+        const pos = getPointerPos(e);
+        const dist = Math.hypot(pos.x - ball.x, pos.y - ball.y);
+        if (dist <= BALL_RADIUS * 2.4) {
+            ball.isDragging = true;
+            dragPos.x = pos.x;
+            dragPos.y = pos.y;
+        }
+    }
+
+    function onMove(e) {
+        if (!ball.isDragging) return;
+        const pos = getPointerPos(e);
+        const maxPull = 190;
+        let dx = pos.x - anchor.x;
+        let dy = pos.y - anchor.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxPull) {
+            dx = (dx / dist) * maxPull;
+            dy = (dy / dist) * maxPull;
+        }
+        dragPos.x = anchor.x + dx;
+        dragPos.y = anchor.y + dy;
+        ball.x = dragPos.x;
+        ball.y = dragPos.y;
+    }
+
+    function onEnd() {
+        if (!ball.isDragging) return;
+        ball.isDragging = false;
+
+        const dx = anchor.x - ball.x;
+        const dy = anchor.y - ball.y;
+        const pullDist = Math.hypot(dx, dy);
+
+        if (pullDist < 18) {
+            ball.x = anchor.x;
+            ball.y = anchor.y;
+            return;
+        }
+
+        const power = 6.6;
+        ball.vx = dx * power;
+        ball.vy = dy * power;
+        ball.vAngle = (ball.vx > 0 ? 1 : -1) * (4 + pullDist * 0.04);
+        ball.inAir = true;
+        playTone(260, 'triangle', 0.14, 0.18);
+    }
+
+    canvas.addEventListener('mousedown', onStart);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onEnd);
+
+    canvas.addEventListener('touchstart', onStart, { passive: false });
+    window.addEventListener('touchmove', onMove, { passive: false });
+    window.addEventListener('touchend', onEnd);
+
+    // Столкновение круга с точкой (дужка кольца)
+    function collideCirclePoint(cx, cy, cr, px, py) {
+        const dx = cx - px;
+        const dy = cy - py;
+        const dist = Math.hypot(dx, dy);
+        if (dist < cr + RIM_RADIUS && dist > 0.001) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = (cr + RIM_RADIUS) - dist;
+            ball.x += nx * overlap;
+            ball.y += ny * overlap;
+
+            const vn = ball.vx * nx + ball.vy * ny;
+            if (vn < 0) {
+                ball.vx -= (1 + RESTITUTION_RIM) * vn * nx;
+                ball.vy -= (1 + RESTITUTION_RIM) * vn * ny;
+                ball.vAngle = -ball.vx * 0.02;
+                ball.touchedRim = true;
+                playTone(180, 'sine', 0.09, 0.22);
+            }
+        }
+    }
+
+    // Обновление физики
+    function update(dt) {
+        const floorY = H - 70;
+
+        // Плавное движение кольца после 3 очков
+        if (score >= 3) {
+Используйте код с осторожностью.
+hoop.movePhase += dt * (1.2 + Math.min(score * 0.08, 1.8));
+hoop.y = hoop.baseY + Math.sin(hoop.movePhase) * 65;
+if (score >= 7) {
+hoop.x = hoop.baseX + Math.cos(hoop.movePhase * 0.7) * 45;
+}
+}
+// Колыхание сетки (затухающий маятник)
+const netSpring = -hoop.netSway * 45 - hoop.netSwayVel * 5;
+hoop.netSwayVel += netSpring * dt;
+hoop.netSway += hoop.netSwayVel * dt;
+if (ball.inAir) {
+const prevY = ball.y;
+ball.vy += GRAVITY * dt;
+ball.x += ball.vx * dt;
+ball.y += ball.vy * dt;
+ball.angle += ball.vAngle * dt;
+const leftRimX = hoop.x - hoop.rimWidth / 2;
+const rightRimX = hoop.x + hoop.rimWidth / 2;
+const rimY = hoop.y;
+// Столкновение со щитом
+const boardLeft = rightRimX + 6;
+const boardRight = boardLeft + hoop.boardWidth;
+const boardTop = rimY - hoop.boardHeight + 28;
+const boardBottom = rimY + 28;
+if (
+ball.x + BALL_RADIUS > boardLeft &&
+ball.x - BALL_RADIUS < boardRight &&
+ball.y + BALL_RADIUS > boardTop &&
+ball.y - BALL_RADIUS < boardBottom
+) {
+if (ball.vx > 0 && ball.x < boardLeft + 10) {
+ball.x = boardLeft - BALL_RADIUS;
+ball.vx = -ball.vx * 0.68;
+ball.touchedRim = true;
+playTone(140, 'square', 0.08, 0.15);
+} else if (ball.vx < 0 && ball.x > boardRight - 10) {
+ball.x = boardRight + BALL_RADIUS;
+ball.vx = -ball.vx * 0.68;
+}
+}
+// Столкновение с передней и задней дужками кольца
+collideCirclePoint(ball.x, ball.y, BALL_RADIUS, leftRimX, rimY);
+collideCirclePoint(ball.x, ball.y, BALL_RADIUS, rightRimX, rimY);
+// Проверка гола (мяч пересекает плоскость кольца сверху вниз)
+if (
+!ball.scoredThisShot &&
+prevY <= rimY &&
+ball.y > rimY &&
+ball.x > leftRimX + 6 &&
+ball.x < rightRimX - 6
+) {
+ball.scoredThisShot = true;
+const isSwish = !ball.touchedRim;
+const points = isSwish ? 2 : 1;
+score += points;
+streak++;
+if (score > bestScore) {
+bestScore = score;
+localStorage.setItem('bball_best', bestScore);
+bestEl.textContent = bestScore;
+}
+scoreEl.textContent = score;
+streakEl.textContent = streak > 1 ? 🔥 x${streak} : '';
+hoop.netSwayVel = (ball.vx * 0.08) + 6;
+spawnConfetti(hoop.x, rimY + 20, isSwish);
+addPopup(isSwish ? 'ЧИСТЫЙ БРОСОК! +2' : '+1 ОЧКО!', hoop.x, rimY - 40, isSwish ? '#2cb67d' : '#ffd700');
+playTone(520, 'sine', 0.12, 0.25);
+setTimeout(() => playTone(780, 'sine', 0.22, 0.25), 90);
+}
+// Удар о пол
+if (ball.y + BALL_RADIUS > floorY) {
+ball.y = floorY - BALL_RADIUS;
+if (Math.abs(ball.vy) > 90) {
+playTone(110, 'sine', 0.1, Math.min(0.25, Math.abs(ball.vy) / 2500));
+}
+ball.vy = -ball.vy * RESTITUTION_FLOOR;
+ball.vx *= 0.86;
+ball.vAngle = ball.vx * 0.03;
+if (!ball.scoredThisShot && streak > 0) {
+streak = 0;
+streakEl.textContent = '';
+}
+}
+// Улет за границы экрана или остановка
+ball.resetTimer += dt;
+const isOut = ball.x > W + 80 || ball.x < -80;
+const isStopped = Math.abs(ball.vx) < 25 && Math.abs(ball.vy) < 25 && ball.y + BALL_RADIUS >= floorY - 2;
+if (isOut || isStopped || ball.resetTimer > 3.6) {
+resetBall();
+}
+}
+// Частицы конфетти
+for (let i = particles.length - 1; i >= 0; i--) {
+const p = particles[i];
+p.vy += 650 * dt;
+p.x += p.vx * dt;
+p.y += p.vy * dt;
+p.life -= dt * 1.1;
+if (p.life <= 0) particles.splice(i, 1);
+}
+// Всплывающие надписи
+for (let i = popups.length - 1; i >= 0; i--) {
+const pop = popups[i];
+pop.y -= 55 * dt;
+pop.life -= dt * 1.05;
+if (pop.life <= 0) popups.splice(i, 1);
+}
+}
+// Отрисовка фона (закат над уличной площадкой)
+function drawBackground() {
+const floorY = H - 70;
+// Градиент неба
+const skyGrad = ctx.createLinearGradient(0, 0, 0, floorY);
+skyGrad.addColorStop(0, '#161b33');
+skyGrad.addColorStop(0.55, '#47315e');
+skyGrad.addColorStop(1, '#c8553d');
+ctx.fillStyle = skyGrad;
+ctx.fillRect(0, 0, W, floorY);
+// Солнце на горизонте
+ctx.fillStyle = 'rgba(255, 200, 87, 0.22)';
+ctx.beginPath();
+ctx.arc(W * 0.52, floorY - 40, 130, 0, Math.PI * 2);
+ctx.fill();
+// Силуэты зданий на фоне
+ctx.fillStyle = 'rgba(18, 22, 41, 0.45)';
+const bWidths =;
+let bx = 0;
+let idx = 0;
+while (bx < W) {
+const bw = bWidths[idx % bWidths.length];
+const bh = 80 + ((idx * 53) % 140);
+ctx.fillRect(bx, floorY - bh, bw - 6, bh);
+bx += bw;
+idx++;
+}
+// Покрытие корта (паркет / асфальт)
+const floorGrad = ctx.createLinearGradient(0, floorY, 0, H);
+floorGrad.addColorStop(0, '#2b2d42');
+floorGrad.addColorStop(1, '#1a1b26');
+ctx.fillStyle = floorGrad;
+ctx.fillRect(0, floorY, W, H - floorY);
+// Разметка площадки
+ctx.strokeStyle = 'rgba(255, 137, 6, 0.45)';
+ctx.lineWidth = 4;
+ctx.beginPath();
+ctx.moveTo(0, floorY + 2);
+ctx.lineTo(W, floorY + 2);
+ctx.stroke();
+}
+// Отрисовка стойки, щита, сетки и кольца
+function drawHoop(frontLayer = false) {
+const leftRimX = hoop.x - hoop.rimWidth / 2;
+const rightRimX = hoop.x + hoop.rimWidth / 2;
+const rimY = hoop.y;
+const floorY = H - 70;
+if (!frontLayer) {
+// Опорная стойка до пола
+const poleX = rightRimX + 26;
+ctx.fillStyle = '#3d405b';
+ctx.fillRect(poleX, rimY - 35, 16, floorY - (rimY - 35));
+// Кронштейн
+ctx.fillRect(rightRimX + 12, rimY - 25, 22, 12);
+// Щит (прозрачный с белой рамкой)
+const boardX = rightRimX + 6;
+const boardY = rimY - hoop.boardHeight + 28;
+ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+ctx.strokeStyle = '#ffffff';
+ctx.lineWidth = 4;
+ctx.beginPath();
+ctx.roundRect(boardX, boardY, hoop.boardWidth, hoop.boardHeight, 6);
+ctx.fill();
+ctx.stroke();
+// Красный квадрат на щите
+ctx.fillStyle = '#f25f4c';
+ctx.fillRect(boardX - 2, rimY - 46, 5, 42);
+}
+// Сетка
+const netHeight = 68;
+const bottomWidth = hoop.rimWidth * 0.62;
+const swayOffset = hoop.netSway * 3.5;
+ctx.strokeStyle = frontLayer ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.35)';
+ctx.lineWidth = 2.5;
+const cols = 6;
+for (let i = 0; i <= cols; i++) {
+const t = i / cols;
+const topX = leftRimX + t * hoop.rimWidth;
+const botX = (hoop.x - bottomWidth / 2) + t * bottomWidth + swayOffset;
+ctx.beginPath();
+ctx.moveTo(topX, rimY);
+ctx.quadraticCurveTo(
+(topX + botX) / 2 + swayOffset * 0.4,
+rimY + netHeight * 0.5,
+botX,
+rimY + netHeight
+);
+ctx.stroke();
+}
+// Горизонтальные переплетения сетки
+for (let r = 1; r <= 3; r++) {
+const rt = r / 3.5;
+const curY = rimY + netHeight * rt;
+const curLeft = leftRimX + (hoop.rimWidth - bottomWidth) * 0.5 * rt + swayOffset * rt;
+const curRight = curLeft + hoop.rimWidth - (hoop.rimWidth - bottomWidth) * rt;
+ctx.beginPath();
+ctx.moveTo(curLeft, curY);
+ctx.lineTo(curRight, curY);
+ctx.stroke();
+}
+// Оранжевое кольцо
+if (frontLayer) {
+ctx.strokeStyle = '#ff5400';
+ctx.lineWidth = 8;
+ctx.lineCap = 'round';
+ctx.beginPath();
+ctx.moveTo(leftRimX, rimY);
+ctx.lineTo(rightRimX, rimY);
+ctx.stroke();
+// Блик на кольце
+ctx.strokeStyle = '#ff9e00';
+ctx.lineWidth = 2.5;
+ctx.beginPath();
+ctx.moveTo(leftRimX + 4, rimY - 2);
+ctx.lineTo(rightRimX - 4, rimY - 2);
+ctx.stroke();
+}
+}
+// Пунктирная парабола прицеливания
+function drawTrajectory() {
+if (!ball.isDragging) return;
+const dx = anchor.x - ball.x;
+const dy = anchor.y - ball.y;
+if (Math.hypot(dx, dy) < 18) return;
+const vx = dx * 6.6;
+const vy = dy * 6.6;
+// Линия натяжения от точки старта
+ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+ctx.lineWidth = 3;
+ctx.beginPath();
+ctx.moveTo(anchor.x, anchor.y);
+ctx.lineTo(ball.x, ball.y);
+ctx.stroke();
+// Точки траектории
+for (let i = 1; i <= 18; i++) {
+const t = i * 0.045;
+const px = ball.x + vx * t;
+const py = ball.y + vy * t + 0.5 * GRAVITY * t * t;
+if (py > H - 70) break;
+ctx.fillStyle = rgba(255, 215, 0, ${1 - i / 20});
+ctx.beginPath();
+ctx.arc(px, py, 5 - i * 0.16, 0, Math.PI * 2);
+ctx.fill();
+}
+}
+// Отрисовка баскетбольного мяча с полосами и тенью
+function drawBall() {
+const floorY = H - 70;
+// Тень на полу
+const heightAboveFloor = Math.max(0, floorY - (ball.y + BALL_RADIUS));
+const shadowScale = Math.max(0.2, 1 - heightAboveFloor / 550);
+ctx.fillStyle = rgba(0, 0, 0, ${0.42 * shadowScale});
+ctx.beginPath();
+ctx.ellipse(ball.x, floorY + 4, BALL_RADIUS * shadowScale * 1.1, 6 * shadowScale, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.save();
+ctx.translate(ball.x, ball.y);
+ctx.rotate(ball.angle);
+// Основа мяча
+const grad = ctx.createRadialGradient(-7, -7, 4, 0, 0, BALL_RADIUS);
+grad.addColorStop(0, '#ff9e00');
+grad.addColorStop(0.65, '#f25c05');
+grad.addColorStop(1, '#9e2a2b');
+ctx.fillStyle = grad;
+ctx.beginPath();
+ctx.arc(0, 0, BALL_RADIUS, 0, Math.PI * 2);
+ctx.fill();
+// Фирменные черные швы мяча
+ctx.strokeStyle = '#241610';
+ctx.lineWidth = 2.4;
+ctx.beginPath();
+ctx.moveTo(-BALL_RADIUS, 0);
+ctx.lineTo(BALL_RADIUS, 0);
+ctx.moveTo(0, -BALL_RADIUS);
+ctx.lineTo(0, BALL_RADIUS);
+ctx.stroke();
+ctx.beginPath();
+ctx.arc(-BALL_RADIUS * 0.65, 0, BALL_RADIUS * 0.72, -Math.PI * 0.42, Math.PI * 0.42);
+ctx.stroke();
+ctx.beginPath();
+ctx.arc(BALL_RADIUS * 0.65, 0, BALL_RADIUS * 0.72, Math.PI * 0.58, Math.PI * 1.42);
+ctx.stroke();
+// Обводка
+ctx.strokeStyle = '#1a110d';
+ctx.lineWidth = 2;
+ctx.beginPath();
+ctx.arc(0, 0, BALL_RADIUS, 0, Math.PI * 2);
+ctx.stroke();
+ctx.restore();
+}
+function drawEffects() {
+for (const p of particles) {
+ctx.globalAlpha = Math.max(0, p.life);
+ctx.fillStyle = p.color;
+ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+}
+ctx.globalAlpha = 1;
+for (const pop of popups) {
+ctx.globalAlpha = Math.max(0, pop.life);
+ctx.font = '800 22px "Segoe UI", sans-serif';
+ctx.textAlign = 'center';
+ctx.fillStyle = '#000';
+ctx.fillText(pop.text, pop.x + 2, pop.y + 2);
+ctx.fillStyle = pop.color;
+ctx.fillText(pop.text, pop.x, pop.y);
+}
+ctx.globalAlpha = 1;
+}
+let lastTime = performance.now();
+function loop(now) {
+const dt = Math.min((now - lastTime) / 1000, 0.04);
+lastTime = now;
+update(dt);
+ctx.clearRect(0, 0, W, H);
+drawBackground();
+drawHoop(false);      // Щит и задняя часть сетки
+drawTrajectory();     // Пунктир прицела
+drawBall();           // Мяч (пролетает сквозь сетку)
+drawHoop(true);       // Передняя часть сетки и дужка кольца
+drawEffects();
+requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+
