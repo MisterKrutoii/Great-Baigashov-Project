@@ -1,1 +1,0 @@
-# Great-Baigashov-Project
