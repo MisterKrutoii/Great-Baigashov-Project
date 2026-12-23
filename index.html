@@ -1,122 +1,285 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>🏀</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0;user-select:none}
-body{overflow:hidden;background:#121629;font-family:system-ui,sans-serif;touch-action:none}
-canvas{display:block;width:100vw;height:100vh;cursor:grab}
-#hud{position:fixed;top:16px;left:16px;right:16px;display:flex;justify-content:space-between;pointer-events:none}
-.pill{display:flex;align-items:center;gap:10px;background:rgba(15,18,35,.82);border:2px solid rgba(255,255,255,.14);border-radius:99px;padding:8px 18px;color:#fff;font-weight:900;font-size:1.5rem}
-.dots{display:flex;gap:5px}
-.dot{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.2)}
-.dot.on{background:#2cb67d;box-shadow:0 0 8px #2cb67d}
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Бросок в кольцо</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px;
+      background: #172033; color: #fff; font-family: Arial, sans-serif;
+      padding: 16px;
+    }
+    h1 { margin: 0; font-size: 25px; }
+    .info { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; font-size: 16px; }
+    .game-wrap {
+      width: min(900px, 100%); position: relative;
+      border: 3px solid #fff; border-radius: 14px; overflow: hidden;
+      background: #bfe8ff; box-shadow: 0 12px 35px #0005;
+    }
+    canvas { display: block; width: 100%; height: auto; touch-action: none; }
+    .hint { text-align: center; color: #dbeafe; font-size: 14px; margin: 0; }
+    button {
+      border: 0; border-radius: 9px; padding: 11px 20px;
+      background: #f59e0b; color: #1f2937; font-size: 16px;
+      font-weight: bold; cursor: pointer;
+    }
+    button:hover { background: #fbbf24; }
+  </style>
 </head>
 <body>
-<div id="hud">
-  <div class="pill">🏀 <span id="sc" style="color:#ff8906">0</span><div class="dots" id="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div></div></div>
-  <div class="pill">👑 <span id="hi" style="color:#ffd700">0</span></div>
-</div>
-<canvas id="c"></canvas>
+  <h1>🏀 Бросок в кольцо</h1>
+  <div class="info">
+    <span>Попадания: <b id="score">0</b></span>
+    <span>Уровень: <b id="level">1</b></span>
+    <span>Попытки: <b id="shots">0</b></span>
+  </div>
+  <div class="game-wrap">
+    <canvas id="game" width="900" height="520"></canvas>
+  </div>
+  <p class="hint">Зажми мяч, потяни в сторону от кольца и отпусти, чтобы бросить.</p>
+  <button id="restart">Начать заново</button>
+
 <script>
-const c=document.getElementById('c'),x=c.getContext('2d'),scEl=document.getElementById('sc'),hiEl=document.getElementById('hi'),dots=[...document.querySelectorAll('.dot')];
-let W,H,sc=0,st=0,hi=+localStorage.getItem('bb')||0,G=1150,PWR=9.2,R=23,ac;
-hiEl.textContent=hi;
-const b={x:0,y:0,vx:0,vy:0,a:0,va:0,drag:0,air:0,ok:0,rim:0,t:0},anc={x:0,y:0},hp={bx:0,by:0,x:0,y:0,w:92,sw:0,vsw:0,ph:0},pts=[],pops=[];
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const levelEl = document.getElementById('level');
+  const shotsEl = document.getElementById('shots');
 
-function beep(f,d){try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume();const o=ac.createOscillator(),g=ac.createGain();o.frequency.setValueAtTime(f,ac.currentTime);o.frequency.exponentialRampToValueAtTime(f*.4,ac.currentTime+d);g.gain.setValueAtTime(.18,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
+  const W = canvas.width, H = canvas.height;
+  const floor = 475;
+  let score = 0, shots = 0, level = 1;
+  let ball, hoop, dragging = false, dragPoint = null;
+  let message = 'Попробуй забросить мяч!';
+  let messageTimer = 0;
+  let particles = [];
 
-function resize(){W=c.width=innerWidth;H=c.height=innerHeight;anc.x=Math.max(190,W*.26);anc.y=H-230;hp.bx=hp.x=Math.max(W-210,W*.78);hp.by=hp.y=Math.max(190,H*.38);if(!b.air&&!b.drag){b.x=anc.x;b.y=anc.y}}
-addEventListener('resize',resize);resize();
+  function random(min, max) { return min + Math.random() * (max - min); }
 
-function reset(){Object.assign(b,{air:0,drag:0,vx:0,vy:0,va:0,ok:0,rim:0,t:0});if(sc>=2){anc.x=Math.max(180,W*.22)+Math.random()*W*.14;anc.y=H-210-Math.random()*90}b.x=anc.x;b.y=anc.y}
-const ptr=e=>e.touches&&e.touches[0]?{x:e.touches[0].clientX,y:e.touches[0].clientY}:{x:e.clientX,y:e.clientY};
+  function makeHoop() {
+    const baseX = 710;
+    const movement = Math.min(105, 15 + level * 12);
+    hoop = {
+      x: baseX + random(-movement, movement),
+      y: 205 + random(-Math.min(45, level * 5), Math.min(45, level * 5)),
+      r: Math.max(29, 38 - Math.floor(level / 3) * 2),
+      boardX: 790
+    };
+  }
 
-c.onmousedown=c.ontouchstart=e=>{if(!b.air&&Math.hypot(ptr(e).x-b.x,ptr(e).y-b.y)<R*3)b.drag=1};
-addEventListener('mousemove',mv);addEventListener('touchmove',mv,{passive:false});
-function mv(e){if(!b.drag)return;const p=ptr(e);let dx=p.x-anc.x,dy=p.y-anc.y,d=Math.hypot(dx,dy);if(d>175){dx=dx/d*175;dy=dy/d*175}b.x=anc.x+dx;b.y=anc.y+dy}
-addEventListener('mouseup',rel);addEventListener('touchend',rel);
-function rel(){if(!b.drag)return;b.drag=0;const dx=anc.x-b.x,dy=anc.y-b.y,d=Math.hypot(dx,dy);if(d<18){b.x=anc.x;b.y=anc.y;return}b.vx=dx*PWR;b.vy=dy*PWR;b.va=(b.vx>0?1:-1)*(4+d*.04);b.air=1;beep(260,.14)}
+  function makeBall() {
+    // Мяч всегда появляется заметно левее/ниже кольца, а не прямо под ним.
+    const x = random(105, 390);
+    const y = random(300, 410);
+    ball = {
+      x, y, vx: 0, vy: 0,
+      r: Math.max(12, 19 - Math.floor(level / 4)),
+      moving: false, scored: false, resting: false
+    };
+  }
 
-function hit(px,py){const dx=b.x-px,dy=b.y-py,d=Math.hypot(dx,dy);if(d<R+6&&d>.01){const nx=dx/d,ny=dy/d;b.x+=nx*(R+6-d);b.y+=ny*(R+6-d);const vn=b.vx*nx+b.vy*ny;if(vn<0){b.vx-=1.65*vn*nx;b.vy-=1.65*vn*ny;b.va=-b.vx*.02;b.rim=1;beep(180,.08)}}}
+  function updateInfo() {
+    scoreEl.textContent = score;
+    levelEl.textContent = level;
+    shotsEl.textContent = shots;
+  }
 
-function step(dt){
-  const fl=H-70;
-  if(sc>=3){hp.ph+=dt*(1.1+Math.min(sc*.07,1.6));hp.y=hp.by+Math.sin(hp.ph)*60;if(sc>=7)hp.x=hp.bx+Math.cos(hp.ph*.7)*40}
-  hp.vsw+=(-hp.sw*45-hp.vsw*5)*dt;hp.sw+=hp.vsw*dt;
-  if(b.air){
-    const py=b.y;b.vy+=G*dt;b.x+=b.vx*dt;b.y+=b.vy*dt;b.a+=b.va*dt;
-    const lx=hp.x-hp.w/2,rx=hp.x+hp.w/2,ry=hp.y,bx=rx+6;
-    if(b.x+R>bx&&b.x-R<bx+14&&b.y+R>ry-105&&b.y-R<ry+28){if(b.vx>0&&b.x<bx+10){b.x=bx-R;b.vx*=-.68;b.rim=1;beep(140,.08)}else if(b.vx<0){b.x=bx+14+R;b.vx*=-.68}}
-    hit(lx,ry);hit(rx,ry);
-    if(!b.ok&&py<=ry&&b.y>ry&&b.x>lx+6&&b.x<rx-6){
-      b.ok=1;const sw=!b.rim;sc+=sw?2:1;st=Math.min(5,st+1);
-      if(sc>hi){hi=sc;localStorage.setItem('bb',hi);hiEl.textContent=hi}
-      scEl.textContent=sc;dots.forEach((d,i)=>d.classList.toggle('on',i<st));hp.vsw=b.vx*.08+6;
-      for(let i=0;i<24;i++){const a=Math.random()*6.28,s=120+Math.random()*280;pts.push({x:hp.x,y:ry+20,vx:Math.cos(a)*s,vy:Math.sin(a)*s-140,c:sw?'#2cb67d':'#ff8906',l:1})}
-      pops.push({t:sw?'+2 🔥':'+1',x:hp.x,y:ry-35,c:sw?'#2cb67d':'#ffd700',l:1});
-      beep(520,.12);setTimeout(()=>beep(780,.2),80);
+  function reset() {
+    score = 0; shots = 0; level = 1;
+    particles = [];
+    makeHoop(); makeBall(); updateInfo();
+    message = 'Попробуй забросить мяч!';
+    messageTimer = 150;
+  }
+
+  function shoot(dx, dy) {
+    if (ball.moving || ball.resting) return;
+    const power = Math.hypot(dx, dy);
+    if (power < 12) return;
+    const scale = 0.16;
+    ball.vx = Math.max(-15, Math.min(15, dx * scale));
+    ball.vy = Math.max(-18, Math.min(18, dy * scale));
+    ball.moving = true;
+    shots++;
+    updateInfo();
+  }
+
+  function inHoop(x, y) {
+    return x > hoop.x - hoop.r * 0.7 &&
+           x < hoop.x + hoop.r * 0.7 &&
+           y > hoop.y - 3 && y < hoop.y + 14;
+  }
+
+  function burst(x, y) {
+    for (let i = 0; i < 18; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = random(1, 4);
+      particles.push({x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life: 35});
     }
-    if(b.y+R>fl){b.y=fl-R;if(Math.abs(b.vy)>90)beep(110,.09);b.vy*=-.72;b.vx*=.86;b.va=b.vx*.03;if(!b.ok&&st){st=0;dots.forEach(d=>d.classList.remove('on'))}}
-    b.t+=dt;if(b.x>W+80||b.x<-80||(Math.hypot(b.vx,b.vy)<35&&b.y+R>=fl-2)||b.t>3.5)reset();
-  }
-  pts.forEach((p,i)=>{p.vy+=650*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt*1.1;if(p.l<=0)pts.splice(i,1)});
-  pops.forEach((p,i)=>{p.y-=55*dt;p.l-=dt;if(p.l<=0)pops.splice(i,1)});
-}
-
-function draw(){
-  const fl=H-70,sky=x.createLinearGradient(0,0,0,fl);
-  sky.addColorStop(0,'#161b33');sky.addColorStop(.55,'#47315e');sky.addColorStop(1,'#c8553d');
-  x.fillStyle=sky;x.fillRect(0,0,W,fl);
-  x.fillStyle='rgba(255,200,87,.2)';x.beginPath();x.arc(W*.52,fl-40,120,0,6.28);x.fill();
-  x.fillStyle='#232538';x.fillRect(0,fl,W,H-fl);
-  x.strokeStyle='#ff8906';x.lineWidth=4;x.beginPath();x.moveTo(0,fl);x.lineTo(W,fl);x.stroke();
-
-  const lx=hp.x-hp.w/2,rx=hp.x+hp.w/2,ry=hp.y;
-  x.fillStyle='#3d405b';x.fillRect(rx+26,ry-35,16,fl-ry+35);x.fillRect(rx+12,ry-25,22,12);
-  x.fillStyle='rgba(255,255,255,.16)';x.strokeStyle='#fff';x.lineWidth=4;
-  x.beginPath();x.roundRect(rx+6,ry-105,14,133,6);x.fill();x.stroke();
-  x.fillStyle='#f25f4c';x.fillRect(rx+4,ry-46,5,42);
-
-  if(!b.air&&!b.drag){
-    const p=(Math.sin(performance.now()*.006)+1)*.5;
-    x.strokeStyle=`rgba(255,137,6,${.25+p*.45})`;x.lineWidth=3;
-    x.beginPath();x.arc(anc.x,anc.y,R+10+p*8,0,6.28);x.stroke();
-  }
-  if(b.drag){
-    const dx=anc.x-b.x,dy=anc.y-b.y,d=Math.min(175,Math.hypot(dx,dy)),pct=d/175,deg=Math.round(Math.atan2(-dy,dx)*57.3);
-    x.strokeStyle='rgba(255,255,255,.15)';x.lineWidth=6;x.beginPath();x.arc(anc.x,anc.y,42,0,6.28);x.stroke();
-    x.strokeStyle=pct>.8?'#f25f4c':pct>.45?'#ff8906':'#2cb67d';
-    x.beginPath();x.arc(anc.x,anc.y,42,-1.57,-1.57+6.28*pct);x.stroke();
-    x.fillStyle='#fff';x.font='800 13px system-ui';x.textAlign='center';x.fillText(`${Math.round(pct*100)}% · ${deg}°`,anc.x,anc.y-54);
-    x.strokeStyle='rgba(255,255,255,.35)';x.lineWidth=3;x.beginPath();x.moveTo(anc.x,anc.y);x.lineTo(b.x,b.y);x.stroke();
-    if(d>=18)for(let i=1;i<=18;i++){const t=i*.045,px=b.x+dx*PWR*t,py=b.y+dy*PWR*t+.5*G*t*t;if(py>fl)break;x.fillStyle=`rgba(255,215,0,${1-i/20})`;x.beginPath();x.arc(px,py,5-i*.16,0,6.28);x.fill()}
   }
 
-  const scSh=Math.max(.2,1-Math.max(0,fl-b.y-R)/550);
-  x.fillStyle=`rgba(0,0,0,${.4*scSh})`;x.beginPath();x.ellipse(b.x,fl+4,R*scSh*1.1,6*scSh,0,0,6.28);x.fill();
+  function nextRound() {
+    ball.moving = false;
+    ball.resting = true;
+    setTimeout(() => {
+      makeHoop();
+      makeBall();
+    }, 650);
+  }
 
-  x.save();x.translate(b.x,b.y);x.rotate(b.a);
-  const g=x.createRadialGradient(-7,-7,4,0,0,R);g.addColorStop(0,'#ff9e00');g.addColorStop(.65,'#f25c05');g.addColorStop(1,'#9e2a2b');
-  x.fillStyle=g;x.beginPath();x.arc(0,0,R,0,6.28);x.fill();
-  x.strokeStyle='#241610';x.lineWidth=2.3;x.beginPath();x.moveTo(-R,0);x.lineTo(R,0);x.moveTo(0,-R);x.lineTo(0,R);x.stroke();
-  x.beginPath();x.arc(-R*.65,0,R*.72,-1.3,1.3);x.stroke();x.beginPath();x.arc(R*.65,0,R*.72,1.84,4.44);x.stroke();
-  x.restore();
+  function update() {
+    if (ball.moving) {
+      const oldY = ball.y;
+      ball.vy += 0.34;
+      ball.x += ball.vx;
+      ball.y += ball.vy;
 
-  const bw=hp.w*.62,sw=hp.sw*3.5;x.strokeStyle='rgba(255,255,255,.85)';x.lineWidth=2.5;
-  for(let i=0;i<=6;i++){const t=i/6,tx=lx+t*hp.w,bx2=hp.x-bw/2+t*bw+sw;x.beginPath();x.moveTo(tx,ry);x.quadraticCurveTo((tx+bx2)/2+sw*.4,ry+34,bx2,ry+68);x.stroke()}
-  x.strokeStyle='#ff5400';x.lineWidth=8;x.lineCap='round';x.beginPath();x.moveTo(lx,ry);x.lineTo(rx,ry);x.stroke();
+      // Столкновение с щитом.
+      if (ball.x + ball.r > hoop.boardX && ball.y < hoop.y + 75 &&
+          ball.y > hoop.y - 90 && ball.vx > 0) {
+        ball.x = hoop.boardX - ball.r;
+        ball.vx *= -0.65;
+      }
 
-  pts.forEach(p=>{x.globalAlpha=Math.max(0,p.l);x.fillStyle=p.c;x.fillRect(p.x-4,p.y-4,8,8)});
-  pops.forEach(p=>{x.globalAlpha=Math.max(0,p.l);x.font='900 24px system-ui';x.textAlign='center';x.fillStyle=p.c;x.fillText(p.t,p.x,p.y)});
-  x.globalAlpha=1;
-}
+      // Проверка прохождения сверху вниз через кольцо.
+      if (!ball.scored && ball.vy > 0 && oldY < hoop.y + 4 &&
+          ball.y >= hoop.y + 4 && Math.abs(ball.x - hoop.x) < hoop.r * 0.72) {
+        ball.scored = true;
+        score++;
+        level = 1 + Math.floor(score / 3);
+        updateInfo();
+        message = 'Попадание! Отличный бросок!';
+        messageTimer = 100;
+        burst(hoop.x, hoop.y + 8);
+      }
 
-let last=performance.now();
-(function loop(now){const dt=Math.min((now-last)/1000,.04);last=now;step(dt);x.clearRect(0,0,W,H);draw();requestAnimationFrame(loop)})(last);
+      // Пол и стены.
+      if (ball.y + ball.r >= floor) {
+        ball.y = floor - ball.r;
+        ball.vy *= -0.48;
+        ball.vx *= 0.82;
+        if (Math.abs(ball.vy) < 2) ball.vy = 0;
+      }
+      if (ball.x < ball.r || ball.x > W - ball.r) {
+        ball.vx *= -0.65;
+        ball.x = Math.max(ball.r, Math.min(W-ball.r, ball.x));
+      }
+
+      if (ball.scored && ball.y > hoop.y + 75) {
+        nextRound();
+      } else if (ball.y > H + 80 || (ball.y + ball.r >= floor && Math.abs(ball.vx) < 0.5 && ball.vy === 0)) {
+        message = ball.scored ? 'Есть!' : 'Мимо! Попробуй ещё.';
+        messageTimer = 90;
+        nextRound();
+      }
+    }
+
+    particles = particles.filter(p => p.life > 0);
+    particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.08; p.life--; });
+    if (messageTimer > 0) messageTimer--;
+  }
+
+  function drawCourt() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#bde8ff');
+    grad.addColorStop(1, '#e8f7ff');
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+
+    // Дальний фон и паркет.
+    ctx.fillStyle = '#d5e9f2'; ctx.fillRect(0, floor, W, H-floor);
+    ctx.fillStyle = '#c88b52'; ctx.fillRect(0, floor+8, W, H-floor-8);
+    ctx.strokeStyle = '#f4d2a8'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, floor+8); ctx.lineTo(W, floor+8); ctx.stroke();
+    ctx.beginPath(); ctx.arc(450, floor+8, 100, Math.PI, 0); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.fillRect(hoop.boardX, hoop.y-76, 9, 112);
+    ctx.strokeStyle = '#64748b'; ctx.lineWidth = 3;
+    ctx.strokeRect(hoop.boardX-24, hoop.y-26, 25, 38);
+    // Кольцо и сетка.
+    ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.ellipse(hoop.x, hoop.y, hoop.r, 8, 0, 0, Math.PI*2); ctx.stroke();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+    for (let i=0; i<=6; i++) {
+      const x = hoop.x-hoop.r + i*(hoop.r*2/6);
+      ctx.beginPath(); ctx.moveTo(x, hoop.y+4);
+      ctx.lineTo(hoop.x+(x-hoop.x)*0.55, hoop.y+48); ctx.stroke();
+    }
+    ctx.beginPath(); ctx.moveTo(hoop.x-hoop.r, hoop.y+4); ctx.lineTo(hoop.x-hoop.r*.55, hoop.y+48);
+    ctx.moveTo(hoop.x+hoop.r, hoop.y+4); ctx.lineTo(hoop.x+hoop.r*.55, hoop.y+48); ctx.stroke();
+  }
+
+  function drawBall() {
+    ctx.save();
+    ctx.translate(ball.x, ball.y);
+    ctx.fillStyle = '#f28c28';
+    ctx.beginPath(); ctx.arc(0,0,ball.r,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#713b16'; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.arc(0,0,ball.r,0,Math.PI*2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-ball.r,0); ctx.quadraticCurveTo(0,-ball.r*.35,ball.r,0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,-ball.r); ctx.quadraticCurveTo(-ball.r*.35,0,0,ball.r); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,-ball.r); ctx.quadraticCurveTo(ball.r*.35,0,0,ball.r); ctx.stroke();
+    ctx.restore();
+  }
+
+  function draw() {
+    drawCourt();
+    // Линия прицеливания.
+    if (dragging && dragPoint) {
+      const dx = ball.x - dragPoint.x, dy = ball.y - dragPoint.y;
+      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 4;
+      ctx.setLineDash([8,6]);
+      ctx.beginPath(); ctx.moveTo(ball.x,ball.y); ctx.lineTo(ball.x+dx,ball.y+dy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#1d4ed8'; ctx.font = '15px Arial';
+      ctx.fillText('Отпусти для броска', 20, 30);
+    }
+    drawBall();
+    particles.forEach(p => {
+      ctx.globalAlpha = p.life/35; ctx.fillStyle = '#fbbf24';
+      ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    if (messageTimer > 0) {
+      ctx.fillStyle = '#172033'; ctx.font = 'bold 25px Arial'; ctx.textAlign = 'center';
+      ctx.fillText(message, W/2, 55); ctx.textAlign = 'left';
+    }
+  }
+
+  function pointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {x:(e.clientX-rect.left)*W/rect.width, y:(e.clientY-rect.top)*H/rect.height};
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    if (ball.moving || ball.resting) return;
+    const p = pointerPos(e);
+    if (Math.hypot(p.x-ball.x,p.y-ball.y) <= ball.r+18) {
+      dragging = true; dragPoint = p; canvas.setPointerCapture(e.pointerId);
+    }
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (dragging) dragPoint = pointerPos(e);
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (!dragging) return;
+    const p = pointerPos(e);
+    shoot(ball.x-p.x, ball.y-p.y);
+    dragging = false; dragPoint = null;
+  });
+  canvas.addEventListener('pointercancel', () => { dragging=false; dragPoint=null; });
+  document.getElementById('restart').addEventListener('click', reset);
+
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  reset();
+  loop();
+})();
 </script>
 </body>
 </html>
